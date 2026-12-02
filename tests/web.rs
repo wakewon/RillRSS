@@ -103,6 +103,132 @@ async fn insert_item(t: &TestApp, feed_id: i64, link: &str, superseded_by: Optio
         .unwrap()
 }
 
+async fn shared_url(a: &Admin, page: &str) -> String {
+    between(&a.get(page).await.2, "data-copy=\"", "\"").to_owned()
+}
+
+#[tokio::test]
+async fn public_rss_links_require_admin_to_manage_and_can_be_revoked() {
+    let t = app().await;
+    let a = login(&t).await;
+    let fid = t.add_feed("https://example.org/private?key=upstream-secret", json!({})).await;
+    let page = format!("/admin/feeds/{fid}");
+    let manage = format!("{page}/public-rss");
+    assert!(a.get(&page).await.2.contains("生成订阅链接"));
+    let anon = a.client.post(t.url(&manage)).form(&[("action", "enable")]).send().await.unwrap();
+    assert_eq!(location(&anon), "/admin/login");
+    assert_eq!(a.post(&manage, &[("action", "enable"), ("csrf", "")]).await.0, 403);
+    assert_eq!(t.count("SELECT COUNT(public_rss_token) FROM feeds").await, 0);
+    assert_eq!(a.post(&manage, &[("action", "enable")]).await.0, 303);
+    let first = shared_url(&a, &page).await;
+    assert!(first.starts_with(&t.url("/rss/")));
+    let token = between(&first, "/rss/", "/feed.xml");
+    assert_eq!(token.len(), 64);
+    assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(!a.get("/admin/opml/export").await.2.contains(token));
+    assert_eq!(a.post(&manage, &[("action", "enable")]).await.0, 303);
+    assert_eq!(shared_url(&a, &page).await, first);
+
+    let xml = t.client.get(&first).send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
+    assert!(feed_rs::parser::parse(xml.as_bytes()).unwrap().entries.is_empty());
+    assert!(!xml.contains("upstream-secret"));
+    assert_eq!(a.post(&manage, &[("action", "rotate")]).await.0, 303);
+    let second = shared_url(&a, &page).await;
+    assert_ne!(second, first);
+    assert_eq!(t.client.get(&first).header("if-none-match", "*").send().await.unwrap().status(), 404);
+    assert_eq!(t.client.get(&second).send().await.unwrap().status(), 200);
+    assert_eq!(a.post(&manage, &[("action", "disable")]).await.0, 303);
+    assert_eq!(t.client.get(&second).send().await.unwrap().status(), 404);
+    assert!(a.get(&page).await.2.contains("生成订阅链接"));
+    assert_eq!(a.post(&manage, &[("action", "enable")]).await.0, 303);
+    let third = shared_url(&a, &page).await;
+    assert_ne!(third, second);
+    assert_eq!(a.post(&format!("{page}/delete"), &[]).await.0, 303);
+    assert_eq!(t.client.get(&third).send().await.unwrap().status(), 404);
+}
+
+#[tokio::test]
+async fn public_rss_serves_translated_full_text_and_keeps_story_identity() {
+    let mock = start_mock().await;
+    let public_base = "https://rss.example.org/service";
+    let t = start_app(|s| {
+        s.base_url = public_base.into();
+        s.translation.base_url = mock.url("/v1");
+        s.translation.model = "mock".into();
+        s.translation.api_key = "test".into();
+    }).await;
+    let a = login(&t).await;
+    mock.set("/story", "text/html", format!("<article>{}<img src='/photo.png'></article>", paragraphs("policy", 4)));
+    mock.set("/photo.png", "image/png", png(64, 48));
+    mock.set("/news", "application/rss+xml", rss("News &amp; Reports", &[entry("1", "New policy announced", &mock.url("/story"), "teaser only")]));
+    let fid = t.add_feed(&mock.url("/news"), json!({"translate": true, "fulltext": "selector", "selector": "article", "cache_images": true})).await;
+    let page = format!("/admin/feeds/{fid}");
+    a.post(&format!("{page}/public-rss"), &[("action", "enable")]).await;
+    let public = shared_url(&a, &page).await;
+    let local = t.url(public.strip_prefix(public_base).unwrap());
+    t.fetch(fid).await;
+    t.wait_idle().await;
+    let (sid, title, content): (i64, String, String) = t.query("SELECT story_id, title, content FROM items", |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).await;
+    assert!(mock.llm_calls() > 0 && title != "New policy announced");
+    assert!(content.contains("rill-base://local/img/") && !content.contains("teaser only"));
+    let expected = rillrss::util::html::expand_base(&content, public_base);
+    let response = t.client.get(&local).send().await.unwrap();
+    assert_eq!(response.headers()["content-type"], "application/rss+xml; charset=utf-8");
+    let tag = response.headers()["etag"].clone();
+    let feed = feed_rs::parser::parse(response.bytes().await.unwrap().as_ref()).unwrap();
+    assert_eq!(feed.title.unwrap().content, "News & Reports");
+    assert!(feed.links.iter().any(|l| l.rel.as_deref() == Some("self") && l.href == public));
+    assert_eq!(feed.entries.len(), 1);
+    let e = &feed.entries[0];
+    assert_eq!(e.title.as_ref().unwrap().content, title);
+    assert_eq!(e.content.as_ref().unwrap().body.as_deref(), Some(expected.as_str()));
+    assert_eq!(e.summary.as_ref().unwrap().content, expected);
+    assert!(e.links.iter().any(|l| l.href == mock.url("/story")));
+    assert!(e.published.is_some());
+    let cached = t.client.get(&local).header("if-none-match", &tag).send().await.unwrap();
+    assert_eq!(cached.status(), 304);
+    assert!(cached.bytes().await.unwrap().is_empty());
+
+    // Change the published rendering; the old item can remain visible in the reader APIs.
+    let opts = json!({"fulltext": "selector", "selector": "article"}).to_string();
+    t.app.db.call(move |c| Ok(c.execute("UPDATE feeds SET options = ? WHERE id = ?", params![opts, fid])?)).await.unwrap();
+    a.post(&format!("/admin/stories/{sid}/reprocess"), &[]).await;
+    t.wait_idle().await;
+    let updated = t.client.get(&local).header("if-none-match", tag).send().await.unwrap();
+    assert_eq!(updated.status(), 200);
+    let feed = feed_rs::parser::parse(updated.bytes().await.unwrap().as_ref()).unwrap();
+    assert_eq!(feed.entries.len(), 1);
+    assert_eq!(feed.entries[0].id, e.id);
+    assert_eq!(feed.entries[0].title.as_ref().unwrap().content, "New policy announced");
+}
+
+#[tokio::test]
+async fn public_rss_limits_current_articles_to_the_shared_feed() {
+    let t = app().await;
+    let a = login(&t).await;
+    let fid = t.add_feed("https://example.org/a", json!({})).await;
+    let other = t.add_feed("https://example.org/b", json!({})).await;
+    insert_item(&t, other, "https://example.org/other-feed", None).await;
+    t.app.db.write(move |tx| {
+        for n in (1..=55).rev() {
+            tx.execute(
+                "INSERT INTO items (feed_id, guid, title, content, published_at, updated_at, created_at, is_read, hidden)
+                 VALUES (?, ?, ?, ?, ?, 0, 0, 1, ?)",
+                params![fid, n.to_string(), format!("Article {n}"), "<p>文 &amp; 字 ]]>\u{0001}</p>", n, n == 55],
+            )?;
+        }
+        Ok(())
+    }).await.unwrap();
+    let page = format!("/admin/feeds/{fid}");
+    a.post(&format!("{page}/public-rss"), &[("action", "enable")]).await;
+    let xml = t.client.get(shared_url(&a, &page).await).send().await.unwrap().text().await.unwrap();
+    assert!(!xml.contains('\u{0001}'));
+    let items = feed_rs::parser::parse(xml.as_bytes()).unwrap().entries;
+    let titles: Vec<_> = items.iter().map(|e| e.title.as_ref().unwrap().content.clone()).collect();
+    assert_eq!(titles, (5..=54).rev().map(|n| format!("Article {n}")).collect::<Vec<_>>());
+    assert_eq!(items[0].content.as_ref().unwrap().body.as_deref(), Some("<p>文 &amp; 字 ]]></p>"));
+}
+
 #[tokio::test]
 async fn pages_run_only_their_own_scripts() {
     let t = app().await;

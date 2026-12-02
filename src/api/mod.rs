@@ -1,6 +1,7 @@
 //! Reader-facing APIs and shared HTTP helpers.
 
 pub mod greader;
+pub mod public_rss;
 pub mod ttrss;
 
 use std::net::{IpAddr, SocketAddr};

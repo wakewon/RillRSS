@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+  <title>{{ title }}</title>
+  <link>{{ link }}</link>
+  <description>{{ description }}</description>
+  <atom:link rel="self" type="application/rss+xml" href="{{ self_url }}"/>
+  {% for item in items -%}
+  <item>
+    <guid isPermaLink="false">{{ item.guid }}</guid>
+    <title>{{ item.title }}</title>
+    {% if let Some(link) = item.link %}<link>{{ link }}</link>{% endif %}
+    {% if let Some(author) = item.author %}<dc:creator>{{ author }}</dc:creator>{% endif %}
+    {% if let Some(date) = item.date %}<pubDate>{{ date }}</pubDate>{% endif %}
+    <description>{{ item.content }}</description>
+    <content:encoded>{{ item.content }}</content:encoded>
+    {% if let Some(e) = item.enclosure %}<enclosure url="{{ e.url }}" type="{{ e.mime }}" length="{{ e.length }}"/>{% endif %}
+  </item>
+  {% endfor -%}
+</channel>
+</rss>

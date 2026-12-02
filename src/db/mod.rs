@@ -9,7 +9,11 @@ use rusqlite::{Connection, OpenFlags};
 
 pub type Pool = r2d2::Pool<SqliteConnectionManager>;
 
-const MIGRATIONS: &[&str] = &[include_str!("../../migrations/0001_init.sql"), include_str!("../../migrations/0002_pipeline.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../../migrations/0001_init.sql"),
+    include_str!("../../migrations/0002_pipeline.sql"),
+    include_str!("../../migrations/0003_public_rss.sql"),
+];
 
 #[derive(Clone)]
 pub struct Db {

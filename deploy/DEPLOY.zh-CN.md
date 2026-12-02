@@ -18,7 +18,7 @@ RillRSS 安装在一个固定目录（下文用 `/opt/rillrss`）。该目录保
 把发布包和同名的 `.sha256` 文件上传到服务器，在它们所在的目录执行（版本号按实际文件名填写）：
 
 ```sh
-VERSION=0.1.4
+VERSION=0.1.5
 case "$(uname -m)" in
     x86_64) ARCH=amd64 ;;
     aarch64|arm64) ARCH=arm64 ;;

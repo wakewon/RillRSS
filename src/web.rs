@@ -14,7 +14,7 @@ use axum::routing::{get, post};
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
-use crate::api::{client_ip, request_base};
+use crate::api::{client_ip, public_rss, request_base};
 use crate::pipeline::Queued;
 use crate::app::{AppRef, EventRef, Level};
 use crate::auth;
@@ -42,6 +42,7 @@ pub fn router() -> Router<AppRef> {
         .route("/admin/feeds/refresh-all", post(feeds_refresh_all))
         .route("/admin/feeds/{id}", get(feed_page).post(feed_save))
         .route("/admin/feeds/{id}/refresh", post(feed_refresh))
+        .route("/admin/feeds/{id}/public-rss", post(feed_public_rss))
         .route("/admin/feeds/{id}/reprocess", post(feed_reprocess))
         .route("/admin/feeds/{id}/markread", post(feed_markread))
         .route("/admin/feeds/{id}/delete", post(feed_delete))
@@ -796,6 +797,7 @@ struct FeedDetail {
     url: String,
     url_link: Option<String>,
     site_link: Option<String>,
+    public_rss_url: Option<String>,
     unread: i64,
     items: i64,
     stories: i64,
@@ -819,6 +821,7 @@ struct FeedT {
     sections: Vec<Section>,
     events: Vec<EventRow>,
     scopes: &'static [(&'static str, &'static str)],
+    public_rss_limit: i64,
 }
 
 fn field(name: &str, label: &str, kind: &'static str, value: impl ToString, help: &str) -> Field {
@@ -958,16 +961,17 @@ fn next_fetch_label(enabled: bool, next_fetch_at: i64) -> String {
 
 async fn feed_page(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<i64>, Query(q): Query<FlashQuery>) -> Response {
     let s = guard_get!(app, headers);
+    let base_url = request_base(&app, &headers).await;
     let res = app
         .db
         .call(move |c| {
             let Some(f) = fetcher::load_feed(c, id)? else { return Ok(None) };
             #[allow(clippy::type_complexity)]
-            let (enabled, category, interval, last_fetch, next_fetch, status, dur, err, errc, site): (i64, Option<i64>, Option<i64>, Option<i64>, i64, Option<i64>, Option<i64>, Option<String>, i64, Option<String>) = c
+            let (enabled, category, interval, last_fetch, next_fetch, status, dur, err, errc, site, token): (i64, Option<i64>, Option<i64>, Option<i64>, i64, Option<i64>, Option<i64>, Option<String>, i64, Option<String>, Option<String>) = c
                 .query_row(
-                    "SELECT enabled, category_id, fetch_interval, last_fetch_at, next_fetch_at, last_status, last_duration_ms, last_error, fetch_error_count, site_url FROM feeds WHERE id = ?",
+                    "SELECT enabled, category_id, fetch_interval, last_fetch_at, next_fetch_at, last_status, last_duration_ms, last_error, fetch_error_count, site_url, public_rss_token FROM feeds WHERE id = ?",
                     [id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?)),
                 )?;
             let one = |sql: &str| -> rusqlite::Result<i64> { c.query_row(sql, [id], |r| r.get(0)) };
             let detail = FeedDetail {
@@ -979,6 +983,7 @@ async fn feed_page(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path
                 url_link: web_link(&f.url),
                 url: f.url.clone(),
                 site_link: site.as_deref().and_then(web_link),
+                public_rss_url: token.map(|t| public_rss::feed_url(&base_url, &t)),
                 unread: one("SELECT COUNT(*) FROM items WHERE feed_id = ? AND is_read = 0 AND hidden = 0")?,
                 items: one("SELECT COUNT(*) FROM items WHERE feed_id = ?")?,
                 stories: one("SELECT COUNT(*) FROM stories WHERE feed_id = ?")?,
@@ -999,7 +1004,9 @@ async fn feed_page(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path
         })
         .await;
     match res {
-        Ok(Some((feed, sections, events))) => render(FeedT { base: base(&s, "feeds", &q), feed, sections, events, scopes: REPROCESS_SCOPES }),
+        Ok(Some((feed, sections, events))) => render(FeedT {
+            base: base(&s, "feeds", &q), feed, sections, events, scopes: REPROCESS_SCOPES, public_rss_limit: public_rss::ITEM_LIMIT,
+        }),
         Ok(None) => (StatusCode::NOT_FOUND, "feed not found").into_response(),
         Err(e) => server_error(e),
     }
@@ -1130,6 +1137,28 @@ async fn feed_refresh(State(app): State<AppRef>, headers: HeaderMap, Path(id): P
             },
         ),
         Err(e) => redirect_err(&format!("/admin/feeds/{id}"), &format!("抓取失败：{e:#}")),
+    }
+}
+
+async fn feed_public_rss(State(app): State<AppRef>, headers: HeaderMap, Path(id): Path<i64>, body: Bytes) -> Response {
+    let form = Form::parse(&body);
+    let _s = guard_post!(app, headers, form);
+    let (sql, token, message) = match form.get("action") {
+        Some("enable") => (
+            "UPDATE feeds SET public_rss_token = COALESCE(public_rss_token, ?2) WHERE id = ?1",
+            Some(util::random_token()), "公开 RSS 链接已生成。",
+        ),
+        Some("rotate") => (
+            "UPDATE feeds SET public_rss_token = ?2 WHERE id = ?1 AND public_rss_token IS NOT NULL",
+            Some(util::random_token()), "公开 RSS 链接已重置，请在阅读器中更新地址。",
+        ),
+        Some("disable") => ("UPDATE feeds SET public_rss_token = ?2 WHERE id = ?1", None, "公开 RSS 链接已关闭。"),
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    match app.db.call(move |c| Ok(c.execute(sql, params![id, token])?)).await {
+        Ok(0) => StatusCode::NOT_FOUND.into_response(),
+        Ok(_) => redirect_msg(&format!("/admin/feeds/{id}"), message),
+        Err(e) => server_error(e),
     }
 }
 

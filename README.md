@@ -14,6 +14,7 @@
 | 订阅管理 | RSS 0.9x/1.0/2.0、Atom、JSON Feed；网页地址自动发现订阅；分类；OPML 导入/导出（导出时附带每个订阅的处理选项，可完整恢复） |
 | 定时抓取 | 条件请求（ETag / Last-Modified）、按订阅间隔与随机抖动、同站点并发与礼貌延迟、失败指数退避、遵守 `Retry-After` |
 | 阅读器 API | Google Reader（`/api/greader.php`、`/plugins.local/freshapi/api/greader.php`、根路径 `/reader/api/0`）与 TT-RSS（`/api/`、`/tt-rss/api/`，API level 25，含 News+ `getCompactHeadlines`） |
+| 公开 RSS | 为单个订阅生成带随机密钥的 RSS 2.0 链接，通用阅读器可直接订阅处理后的全文 |
 | 全文提取 | 每个订阅独立开启：内置 Readability（Rust 移植，速度毫秒级）/ CSS 选择器 / 外部提取服务；可配置移除元素；失败自动回退到订阅内容；优先使用页面 og:image 作为题图 |
 | 繁简转换 | 每个订阅独立开启：OpenCC 官方词典的纯 Rust 实现，支持 t2s、hk2s、tw2s、tw2sp、s2t、s2tw、s2hk、s2twp 等；只转换正文文本与图片说明，不破坏链接 |
 | 翻译 | 每个订阅独立开启并指定目标语言；任意 OpenAI 兼容接口，或免费、无需 Key 的 Google / 微软翻译，可设回退引擎；仅译文或双语对照；段落级缓存；完善的质量校验、重试与熔断（见下文） |
@@ -76,7 +77,7 @@ docker compose up -d
 
 更新会保留 `.env` 和 `data/`，数据库会自动迁移；更新前可按下方[运维](#运维)说明备份数据库。
 
-需要固定版本时，在 `.env` 设置 `RILL_VERSION=0.1.4`，再执行相同命令。可用版本见 [GitHub Releases](https://github.com/wakewon/RillRSS/releases)。以上部署与更新流程均无需下载源码、安装 Rust 或本地编译。
+需要固定版本时，在 `.env` 设置 `RILL_VERSION=0.1.5`，再执行相同命令。可用版本见 [GitHub Releases](https://github.com/wakewon/RillRSS/releases)。以上部署与更新流程均无需下载源码、安装 Rust 或本地编译。
 
 ### 方式二：离线 Docker 安装包
 
@@ -93,7 +94,7 @@ docker compose up -d
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `RILL_VERSION` | `latest` | 在线镜像的版本标签；可改为 `0.1.4` 等已发布版本 |
+| `RILL_VERSION` | `latest` | 在线镜像的版本标签；可改为 `0.1.5` 等已发布版本 |
 | `RILL_PORT` | `8080` | Docker Compose 对外提供服务的宿主机端口 |
 | `RILL_DATA_PATH` | `./data` | Docker Compose 在宿主机保存数据库与图片缓存的目录 |
 | `RILL_USERNAME` | `admin` | 管理与 API 用户名 |
@@ -145,6 +146,12 @@ location ^~ / {
 | TTRSS-Reader、tt-rss Android、News+、Fiery Feeds、RSS Guard、Newsboat | Tiny Tiny RSS | `https://rss.example.com`（客户端自动追加 `/api/`；也可用 `https://rss.example.com/tt-rss`） |
 
 用户名为 `RILL_USERNAME`；密码为管理密码，或在「账户」页设置的 **API 专用密码**（推荐为手机单独设置）。
+
+### 用普通 RSS 阅读器订阅处理后的全文
+
+在后台打开 **订阅 → 选择一个订阅 → 公开 RSS → 生成订阅链接**，点击 **复制链接**，在阅读器中按普通 RSS 地址添加即可。每个订阅默认关闭分享，有独立的 256 位随机密钥。持有链接的人无需登录即可读取这个订阅。
+
+链接提供按发布时间倒序排列的最近 50 篇文章，包含已发布的标题、处理后的 HTML 全文和可直接加载的图片。重新处理同一篇文章时，RSS 保留其 GUID，并在原条目中提供最新正文。**重置链接**会生成新地址，**关闭链接**会停止分享，两项操作都会让旧地址立即失效。
 
 ---
 
@@ -217,7 +224,7 @@ location ^~ / {
 版本 tag 触发 GitHub Actions，在 GitHub 的 amd64 / arm64 原生 runner 上分别编译并验证，再发布一个多架构镜像：
 
 ```bash
-docker pull ghcr.io/wakewon/rillrss:0.1.4
+docker pull ghcr.io/wakewon/rillrss:0.1.5
 ```
 
 同一地址支持 `linux/amd64`、`linux/arm64`。稳定版另有 `latest` 标签，预发布版（如 `0.1.5-rc.1`）只发布对应版本标签。离线 Docker 安装包与 SHA-256 校验文件同时附在 GitHub Release 中。

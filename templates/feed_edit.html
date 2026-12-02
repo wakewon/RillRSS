@@ -39,6 +39,23 @@
 
   <div class="stack">
     <div class="card">
+      <div class="card-head"><h3>公开 RSS</h3></div>
+      <p class="small text-2">在通用阅读器中订阅最近 {{ public_rss_limit }} 篇已发布的全文。持有链接的人都可以阅读。</p>
+      <form method="post" action="/admin/feeds/{{ feed.id }}/public-rss" class="stack-sm"{% if feed.public_rss_url.is_some() %} data-confirm="确定让旧链接立即失效？使用旧链接的阅读器将无法继续更新。"{% endif %}>
+        <input type="hidden" name="csrf" value="{{ base.csrf }}">
+        {% if let Some(url) = feed.public_rss_url %}
+        <div class="copy"><code>{{ url }}</code><button type="button" class="btn sm ghost" data-copy="{{ url }}"><svg class="icon sm"><use href="#i-copy"/></svg>复制链接</button></div>
+        <div class="form-row">
+          <button class="btn sm" name="action" value="rotate">重置链接</button>
+          <button class="btn sm danger" name="action" value="disable">关闭链接</button>
+        </div>
+        <div class="help">重置或关闭后，旧链接立即失效。</div>
+        {% else %}
+        <button class="btn block" name="action" value="enable"><svg class="icon sm"><use href="#i-rss"/></svg>生成订阅链接</button>
+        {% endif %}
+      </form>
+    </div>
+    <div class="card">
       <div class="card-head"><h3>重新处理已发布文章</h3></div>
       <p class="small text-2">按当前设置重新执行全文提取、繁简转换、翻译与图片缓存。新版本以新 ID 发布，保留已读、收藏状态与原发布时间；已读的旧版本会被隐藏。</p>
       <form method="post" action="/admin/feeds/{{ feed.id }}/reprocess" class="stack-sm" data-confirm="按所选范围重新处理该订阅的文章？范围较大时需要较长时间，启用翻译会产生 API 调用。">

@@ -13,7 +13,7 @@ use rusqlite::OptionalExtension;
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::api::{greader, ttrss};
+use crate::api::{greader, public_rss, ttrss};
 use crate::app::AppRef;
 use crate::util;
 
@@ -49,11 +49,13 @@ pub fn router(app: AppRef) -> Router {
     Router::new()
         .merge(api)
         .merge(crate::web::router())
+        .layer(TraceLayer::new_for_http())
+        // This URL contains a bearer token. Keep it out of request URI tracing.
+        .route("/rss/{token}/feed.xml", get(public_rss::get))
         // For extractors that buffer the body. The reader APIs read bodies themselves with
         // per-request limits (a GReader OPML import may be larger).
         .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(CompressionLayer::new())
-        .layer(TraceLayer::new_for_http())
         .with_state(app)
 }
 
